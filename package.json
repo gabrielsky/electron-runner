@@ -1,0 +1,61 @@
+{
+  "name": "electron-runner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows 桌面固定 Git 项目管理与命令运行器 (pnpm / git)",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev": "tsx scripts/dev.ts",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "pnpm run build:renderer && pnpm run build:electron",
+    "start": "pnpm run build && tsx scripts/start.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "package": "pnpm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "koffi": "^2.10.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild",
+      "koffi",
+      "electron-winstaller"
+    ]
+  },
+  "build": {
+    "appId": "com.local.electron-runner",
+    "productName": "Git Desktop Runner",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "dir",
+        "nsis"
+      ]
+    }
+  }
+}

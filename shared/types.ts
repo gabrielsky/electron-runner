@@ -1,0 +1,117 @@
+export type PinMode = 'desktop' | 'topmost';
+
+export type ProjectRuntimeStatus =
+  | 'idle'
+  | 'pulling'
+  | 'installing'
+  | 'running'
+  | 'stopping'
+  | 'error';
+
+export type ProjectTaskKind = 'pull' | 'install' | 'run';
+
+export interface ProjectConfig {
+  id: string;
+  name: string;
+  path: string;
+  selectedScript: string;
+  customCommand: string;
+  addedAt: number;
+}
+
+export interface ProjectGitInfo {
+  isGitRepo: boolean;
+  branch: string | null;
+  hasChanges: boolean;
+  lastCommit: string | null;
+}
+
+export interface ProjectRuntimeState {
+  status: ProjectRuntimeStatus;
+  activeTask: ProjectTaskKind | null;
+  activeCommand: string | null;
+  pid: number | null;
+  lastExitCode: number | null;
+  lastError: string | null;
+  startedAt: number | null;
+}
+
+export interface ProjectLogEntry {
+  id: number;
+  timestamp: number;
+  stream: 'stdout' | 'stderr' | 'system';
+  text: string;
+}
+
+export interface ProjectView {
+  config: ProjectConfig;
+  exists: boolean;
+  git: ProjectGitInfo;
+  scripts: Record<string, string>;
+  hasPackageJson: boolean;
+  runtime: ProjectRuntimeState;
+}
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AppSettings {
+  pinMode: PinMode;
+  locked: boolean;
+  opacity: number;
+  autoStart: boolean;
+  bounds: WindowBounds | null;
+}
+
+export interface AppSnapshot {
+  projects: ProjectView[];
+  settings: AppSettings;
+  platform: string;
+  desktopPinActive: boolean;
+}
+
+export type ProjectActionType = 'pull' | 'install' | 'start' | 'stop' | 'restart';
+
+export interface ActionResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface AddProjectResult {
+  ok: boolean;
+  canceled?: boolean;
+  project?: ProjectView;
+  error?: string;
+}
+
+export interface RunnerBridge {
+  getState: () => Promise<AppSnapshot>;
+  pickAndAddDirectory: () => Promise<AddProjectResult>;
+  addDirectory: (dirPath: string) => Promise<AddProjectResult>;
+  removeProject: (projectId: string) => Promise<void>;
+  refreshProject: (projectId: string) => Promise<ProjectView | null>;
+  refreshAll: () => Promise<ProjectView[]>;
+  updateProjectConfig: (
+    projectId: string,
+    patch: Partial<Pick<ProjectConfig, 'name' | 'selectedScript' | 'customCommand'>>,
+  ) => Promise<ProjectView | null>;
+  runAction: (
+    projectId: string,
+    action: ProjectActionType,
+    scriptOverride?: string,
+  ) => Promise<ActionResult>;
+  getLogs: (projectId: string) => Promise<ProjectLogEntry[]>;
+  clearLogs: (projectId: string) => Promise<void>;
+  openInExplorer: (projectId: string) => Promise<void>;
+  openInTerminal: (projectId: string) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  resetWindowBounds: () => Promise<void>;
+  getPathForFile: (file: File) => string;
+  onStateChanged: (cb: (projects: ProjectView[]) => void) => () => void;
+  onProjectLog: (cb: (payload: { projectId: string; entry: ProjectLogEntry }) => void) => () => void;
+  onSettingsChanged: (cb: (settings: AppSettings) => void) => () => void;
+}

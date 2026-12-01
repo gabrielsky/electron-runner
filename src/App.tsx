@@ -35,6 +35,7 @@ const DEFAULT_UI_SETTINGS: AppSettings = {
 export const App: React.FC = () => {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_UI_SETTINGS);
+  const [platform, setPlatform] = useState<string>('win32');
   const [showSettings, setShowSettings] = useState(false);
   const [activeLogProjectId, setActiveLogProjectId] = useState<string | null>(null);
   const [logs, setLogs] = useState<ProjectLogEntry[]>([]);
@@ -56,6 +57,7 @@ export const App: React.FC = () => {
     void window.runnerApi.getState().then((snapshot) => {
       setProjects(snapshot.projects);
       setSettings(snapshot.settings);
+      setPlatform(snapshot.platform);
     });
 
     const unsubState = window.runnerApi.onStateChanged((updated) => {
@@ -242,7 +244,9 @@ export const App: React.FC = () => {
             className={`icon-btn ${settings.pinMode === 'topmost' ? 'active' : ''}`}
             title={
               settings.pinMode === 'desktop'
-                ? '当前：永久固定在桌面（Win+D 不最小化），点击切换为置顶悬浮'
+                ? platform === 'darwin'
+                  ? '当前：永久固定在桌面（所有桌面空间可见、显示桌面不收起），点击切换为置顶悬浮'
+                  : '当前：永久固定在桌面（Win+D 不最小化），点击切换为置顶悬浮'
                 : '当前：窗口置顶悬浮，点击切回永久固定在桌面'
             }
             onClick={() =>

@@ -39,6 +39,8 @@ let store: ConfigStore;
 const processManager = new ProcessManager();
 const inspectionCache = new Map<string, InspectedDirectory>();
 let isQuitting = false;
+let isRecreatingWindow = false;
+let currentMacWindowPinMode: AppSettings['pinMode'] | null = null;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
 
 function computeDefaultBounds(): WindowBounds {
@@ -131,6 +133,18 @@ function broadcastSettings(settings: AppSettings): void {
 function applyWindowSettings(settings: AppSettings): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
+  // On macOS, switching between `type: 'desktop'` (kCGDesktopWindowLevel - 1 + Stationary)
+  // and topmost floating panel requires recreating the BrowserWindow so macOS restores the
+  // genuine desktop window level cleanly.
+  if (
+    process.platform === 'darwin' &&
+    currentMacWindowPinMode !== null &&
+    currentMacWindowPinMode !== settings.pinMode
+  ) {
+    recreateMainWindow();
+    return;
+  }
+
   mainWindow.setSkipTaskbar(true);
   mainWindow.setMinimizable(false);
   mainWindow.setMovable(!settings.locked);
@@ -147,6 +161,19 @@ function applyWindowSettings(settings: AppSettings): void {
   }
 
   updateTrayMenu();
+}
+
+function recreateMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    store.updateSettings({ bounds: mainWindow.getBounds() });
+    isRecreatingWindow = true;
+    const oldWin = mainWindow;
+    mainWindow = null;
+    pinController = null;
+    oldWin.destroy();
+    isRecreatingWindow = false;
+  }
+  createMainWindow();
 }
 
 function scheduleSaveBounds(): void {
@@ -276,6 +303,10 @@ function createMainWindow(): void {
       ? settings.bounds
       : computeDefaultBounds();
 
+  const isMac = process.platform === 'darwin';
+  const useMacDesktopType = isMac && settings.pinMode === 'desktop';
+  currentMacWindowPinMode = isMac ? settings.pinMode : null;
+
   mainWindow = new BrowserWindow({
     x: initialBounds.x,
     y: initialBounds.y,
@@ -294,6 +325,7 @@ function createMainWindow(): void {
     resizable: !settings.locked,
     movable: !settings.locked,
     show: false,
+    ...(useMacDesktopType ? { type: 'desktop' } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -302,20 +334,24 @@ function createMainWindow(): void {
     },
   });
 
-  pinController = new DesktopPinController(mainWindow);
+  pinController = new DesktopPinController(mainWindow, useMacDesktopType);
 
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.show();
+    if (useMacDesktopType) {
+      mainWindow.showInactive();
+    } else {
+      mainWindow.show();
+    }
     applyWindowSettings(store.getSettings());
   });
 
   mainWindow.on('move', scheduleSaveBounds);
   mainWindow.on('resize', scheduleSaveBounds);
 
-  // Prevent accidental close (e.g. Alt+F4) since the widget lives permanently on the desktop.
+  // Prevent accidental close (e.g. Alt+F4 / Cmd+W) since the widget lives permanently on the desktop.
   mainWindow.on('close', (event) => {
-    if (!isQuitting) {
+    if (!isQuitting && !isRecreatingWindow) {
       event.preventDefault();
       pinController?.reapplyCurrentMode();
     }
@@ -453,8 +489,11 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('project:pick-and-add', async (): Promise<AddProjectResult> => {
-    // Open dialog without passing the desktop-pinned window as parent so the folder picker
-    // always opens cleanly in the foreground on Windows.
+    // On macOS with Dock hidden, bring the dialog to foreground; on Windows, omit parent
+    // window so the picker is not placed behind normal apps.
+    if (process.platform === 'darwin') {
+      app.focus({ steal: true });
+    }
     const result = await dialog.showOpenDialog({
       title: '选择 Git 代码目录',
       properties: ['openDirectory'],
@@ -542,6 +581,11 @@ function registerIpcHandlers(): void {
         ['/c', 'start', '""', 'powershell.exe', '-NoExit', '-Command', `Set-Location -LiteralPath '${escaped}'`],
         { windowsHide: true, detached: true, stdio: 'ignore' },
       ).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', ['-a', 'Terminal', config.path], {
+        detached: true,
+        stdio: 'ignore',
+      }).unref();
     } else {
       void shell.openPath(config.path);
     }
@@ -594,11 +638,21 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    // Hide from macOS Dock & Cmd+Tab so the widget lives solely on the desktop + menu bar.
+    if (process.platform === 'darwin') {
+      app.dock?.hide();
+    }
     const configPath = path.join(app.getPath('userData'), 'config.json');
     store = new ConfigStore(configPath);
     registerIpcHandlers();
     createTray();
     createMainWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    if (isQuitting) {
+      app.quit();
+    }
   });
 
   app.on('before-quit', (event) => {

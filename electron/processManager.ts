@@ -5,6 +5,7 @@ import type {
   ProjectRuntimeState,
   ProjectTaskKind,
 } from '../shared/types';
+import { getChildProcessEnv } from './shellEnv';
 
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\u001B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
@@ -125,12 +126,12 @@ export class ProcessManager extends EventEmitter {
       child = spawn(commandLine, {
         cwd,
         shell: true,
+        detached: process.platform !== 'win32',
         windowsHide: true,
-        env: {
-          ...process.env,
+        env: getChildProcessEnv({
           FORCE_COLOR: '0',
           NO_COLOR: '1',
-        },
+        }),
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -290,9 +291,35 @@ export async function killProcessTree(pid: number): Promise<void> {
     return;
   }
 
-  try {
-    process.kill(pid, 'SIGTERM');
-  } catch {
-    // Ignore if already exited.
+  // On macOS / Linux, spawned commands run in their own process group (detached: true),
+  // so sending signals to -pid terminates the shell and all descendant pnpm/node processes.
+  const sendSignal = (signal: NodeJS.Signals): boolean => {
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch {
+      try {
+        process.kill(pid, signal);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  if (!sendSignal('SIGTERM')) {
+    return;
   }
+
+  const deadline = Date.now() + 1500;
+  while (Date.now() < deadline) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    try {
+      process.kill(-pid, 0);
+    } catch {
+      return;
+    }
+  }
+
+  sendSignal('SIGKILL');
 }

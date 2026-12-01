@@ -143,11 +143,13 @@ function findDesktopHostHwnd(api: Win32User32): bigint {
 
 export class DesktopPinController {
   private readonly win: BrowserWindow;
+  private readonly isMacDesktopWindow: boolean;
   private mode: PinMode = 'desktop';
   private desktopPinActive = false;
 
-  constructor(win: BrowserWindow) {
+  constructor(win: BrowserWindow, isMacDesktopWindow = false) {
     this.win = win;
+    this.isMacDesktopWindow = isMacDesktopWindow;
     this.installAntiMinimizeGuards();
   }
 
@@ -209,6 +211,30 @@ export class DesktopPinController {
     this.win.setSkipTaskbar(true);
     this.win.setMinimizable(false);
 
+    if (process.platform === 'darwin') {
+      if (mode === 'desktop') {
+        // When created with `type: 'desktop'`, Electron configures kCGDesktopWindowLevel - 1
+        // and NSWindowCollectionBehaviorCanJoinAllSpaces | Stationary | IgnoresCycle natively.
+        // Do NOT call setVisibleOnAllWorkspaces here as it would overwrite Stationary.
+        this.desktopPinActive = this.isMacDesktopWindow;
+        if (!this.isMacDesktopWindow) {
+          this.win.setAlwaysOnTop(false);
+          this.win.setVisibleOnAllWorkspaces(true, {
+            visibleOnFullScreen: false,
+            skipTransformProcessType: true,
+          });
+        }
+      } else {
+        this.win.setAlwaysOnTop(true, 'floating');
+        this.win.setVisibleOnAllWorkspaces(true, {
+          visibleOnFullScreen: true,
+          skipTransformProcessType: true,
+        });
+        this.desktopPinActive = false;
+      }
+      return this.desktopPinActive;
+    }
+
     const api = getWin32User32();
     if (!api) {
       this.win.setAlwaysOnTop(mode === 'topmost');
@@ -266,6 +292,10 @@ export class DesktopPinController {
 
   sendToDesktopLayer(): void {
     if (this.mode !== 'desktop' || this.win.isDestroyed()) {
+      return;
+    }
+    if (process.platform === 'darwin') {
+      this.win.blur();
       return;
     }
     const api = getWin32User32();

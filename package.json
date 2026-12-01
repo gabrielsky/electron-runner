@@ -2,7 +2,7 @@
   "name": "electron-runner",
   "version": "1.0.0",
   "private": true,
-  "description": "Windows 桌面固定 Git 项目管理与命令运行器 (pnpm / git)",
+  "description": "Windows & macOS 桌面固定 Git 项目管理与命令运行器 (pnpm / git)",
   "main": "dist-electron/electron/main.js",
   "scripts": {
     "dev": "tsx scripts/dev.ts",
@@ -12,9 +12,11 @@
     "start": "pnpm run build && tsx scripts/start.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
-    "package": "pnpm run build && electron-builder --win"
+    "package": "pnpm run build && electron-builder",
+    "package:win": "pnpm run build && electron-builder --win",
+    "package:mac": "pnpm run build && electron-builder --mac"
   },
-  "dependencies": {
+  "optionalDependencies": {
     "koffi": "^2.10.2"
   },
   "devDependencies": {
@@ -56,6 +58,16 @@
         "dir",
         "nsis"
       ]
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "extendInfo": {
+        "LSUIElement": true
+      }
     }
   }
 }

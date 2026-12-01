@@ -62,8 +62,12 @@ function killTree(proc: ChildProcess | null): void {
       windowsHide: true,
       stdio: 'ignore',
     });
-  } else if (!proc.killed) {
-    proc.kill('SIGTERM');
+  } else {
+    try {
+      process.kill(-proc.pid, 'SIGTERM');
+    } catch {
+      if (!proc.killed) proc.kill('SIGTERM');
+    }
   }
 }
 
@@ -87,7 +91,7 @@ async function main(): Promise<void> {
 
   const viteProc = spawn(
     `pnpm exec vite --host 127.0.0.1 --port ${port} --strictPort`,
-    { shell: true, stdio: 'inherit' },
+    { shell: true, detached: process.platform !== 'win32', stdio: 'inherit' },
   );
 
   let electronProc: ChildProcess | null = null;
@@ -117,6 +121,7 @@ async function main(): Promise<void> {
 
   electronProc = spawn('pnpm exec electron .', {
     shell: true,
+    detached: process.platform !== 'win32',
     stdio: 'inherit',
     env: electronEnv,
   });

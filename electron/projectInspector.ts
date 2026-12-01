@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ProjectGitInfo } from '../shared/types';
+import { getChildProcessEnv } from './shellEnv';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,6 +39,7 @@ async function runGitQuery(cwd: string, args: string[]): Promise<string | null> 
       timeout: 5000,
       windowsHide: true,
       maxBuffer: 1024 * 1024,
+      env: getChildProcessEnv(),
     });
     return stdout.trim();
   } catch {

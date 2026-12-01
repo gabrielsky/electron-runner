@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ConfigStore } from '../electron/store';
 import { inspectProjectDirectory, pickDefaultScript } from '../electron/projectInspector';
 import { ProcessManager, stripAnsi } from '../electron/processManager';
+import { extractMarkedPath } from '../electron/shellEnv';
+import { encodeRgbaToPng } from '../electron/trayIcon';
 
 const tempDirs: string[] = [];
 
@@ -136,4 +138,21 @@ describe('ProcessManager', () => {
     expect(manager.isRunning('proj-1')).toBe(false);
     expect(manager.getState('proj-1').status).toBe('idle');
   }, 15000);
+});
+
+describe('cross-platform utilities', () => {
+  it('extracts shell PATH cleanly even with shell startup banner noise', () => {
+    const raw = 'Welcome to zsh\n__RUNNER_PATH_START__/opt/homebrew/bin:/usr/local/bin__RUNNER_PATH_END__\n';
+    expect(extractMarkedPath(raw)).toBe('/opt/homebrew/bin:/usr/local/bin');
+    expect(extractMarkedPath('no markers here')).toBeNull();
+  });
+
+  it('encodes valid PNG buffers for tray/menu-bar icons', () => {
+    const rgba = Buffer.alloc(16 * 16 * 4, 255);
+    const png = encodeRgbaToPng(16, 16, rgba);
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    expect(png.includes(Buffer.from('IHDR', 'ascii'))).toBe(true);
+    expect(png.includes(Buffer.from('IDAT', 'ascii'))).toBe(true);
+    expect(png.includes(Buffer.from('IEND', 'ascii'))).toBe(true);
+  });
 });

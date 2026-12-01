@@ -131,7 +131,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
           </button>
           <button
             className="icon-btn"
-            title="在资源管理器中打开"
+            title="打开项目目录"
             onClick={() => onOpenExplorer(project.config.id)}
           >
             <FolderOpen size={14} />

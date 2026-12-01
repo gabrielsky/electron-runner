@@ -95,8 +95,10 @@ export class ConfigStore {
   }
 
   getProjectByPath(dirPath: string): ProjectConfig | undefined {
-    const normalized = path.resolve(dirPath).toLowerCase();
-    const found = this.data.projects.find((p) => path.resolve(p.path).toLowerCase() === normalized);
+    const normalize = (p: string) =>
+      process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+    const target = normalize(dirPath);
+    const found = this.data.projects.find((p) => normalize(p.path) === target);
     return found ? { ...found } : undefined;
   }
 

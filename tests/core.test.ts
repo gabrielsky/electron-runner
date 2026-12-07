@@ -8,6 +8,11 @@ import { inspectProjectDirectory, pickDefaultScript } from '../electron/projectI
 import { ProcessManager, stripAnsi } from '../electron/processManager';
 import { extractMarkedPath } from '../electron/shellEnv';
 import { encodeRgbaToPng } from '../electron/trayIcon';
+import {
+  buildAcceleratorFromKeyboardEvent,
+  DEFAULT_TOGGLE_SHORTCUT,
+  formatShortcutForDisplay,
+} from '../shared/shortcut';
 
 const tempDirs: string[] = [];
 
@@ -42,7 +47,10 @@ describe('ConfigStore', () => {
 
     const store2 = new ConfigStore(file);
     expect(store2.getProjects()).toHaveLength(1);
-    expect(store2.getProjectByPath(path.join(root, 'DEMO-APP'))?.id).toBe('p1');
+    expect(store2.getProjectByPath(path.join(root, 'demo-app'))?.id).toBe('p1');
+    expect(new ConfigStore(file, 'win32').getProjectByPath(path.join(root, 'DEMO-APP'))?.id).toBe(
+      'p1',
+    );
     expect(store2.getSettings()).toMatchObject({
       locked: true,
       pinMode: 'topmost',
@@ -54,6 +62,35 @@ describe('ConfigStore', () => {
 
     expect(store2.removeProject('p1')).toBe(true);
     expect(store2.getProjects()).toHaveLength(0);
+  });
+
+  it('uses menubar default on macOS and desktop default on Windows, migrating legacy macOS v1 configs', () => {
+    const root = createTempDir('runner-store-platform-');
+    const macFresh = new ConfigStore(path.join(root, 'mac.json'), 'darwin');
+    expect(macFresh.getSettings().pinMode).toBe('menubar');
+    expect(macFresh.getSettings().toggleShortcut).toBe(DEFAULT_TOGGLE_SHORTCUT);
+
+    const winFresh = new ConfigStore(path.join(root, 'win.json'), 'win32');
+    expect(winFresh.getSettings().pinMode).toBe('desktop');
+
+    // Legacy v1 config on macOS with pinMode: 'desktop' migrates once to 'menubar'.
+    const legacyFile = path.join(root, 'legacy-mac.json');
+    fs.writeFileSync(
+      legacyFile,
+      JSON.stringify({
+        projects: [],
+        settings: { pinMode: 'desktop', locked: false, opacity: 0.9, autoStart: false, bounds: null },
+      }),
+      'utf-8',
+    );
+    const migrated = new ConfigStore(legacyFile, 'darwin');
+    expect(migrated.getSettings().pinMode).toBe('menubar');
+
+    // Explicit v2 user preference back to 'desktop' is respected on reload.
+    migrated.updateSettings({ pinMode: 'desktop', toggleShortcut: 'Alt+Space' });
+    const reloaded = new ConfigStore(legacyFile, 'darwin');
+    expect(reloaded.getSettings().pinMode).toBe('desktop');
+    expect(reloaded.getSettings().toggleShortcut).toBe('Alt+Space');
   });
 });
 
@@ -154,5 +191,34 @@ describe('cross-platform utilities', () => {
     expect(png.includes(Buffer.from('IHDR', 'ascii'))).toBe(true);
     expect(png.includes(Buffer.from('IDAT', 'ascii'))).toBe(true);
     expect(png.includes(Buffer.from('IEND', 'ascii'))).toBe(true);
+  });
+
+  it('builds and formats global shortcut accelerators across platforms', () => {
+    // On macOS, Option+G yields '©' in event.key, so key resolution must rely on event.code.
+    expect(
+      buildAcceleratorFromKeyboardEvent(
+        { key: '©', code: 'KeyG', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false },
+        'darwin',
+      ),
+    ).toBe('CommandOrControl+Alt+G');
+
+    expect(
+      buildAcceleratorFromKeyboardEvent(
+        { key: ' ', code: 'Space', metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
+        'darwin',
+      ),
+    ).toBe('Alt+Space');
+
+    // Bare non-function keys without modifiers are rejected.
+    expect(
+      buildAcceleratorFromKeyboardEvent(
+        { key: 'g', code: 'KeyG', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        'darwin',
+      ),
+    ).toBeNull();
+
+    expect(formatShortcutForDisplay('CommandOrControl+Alt+G', 'darwin')).toBe('⌘⌥G');
+    expect(formatShortcutForDisplay('CommandOrControl+Alt+G', 'win32')).toBe('Ctrl+Alt+G');
+    expect(formatShortcutForDisplay('', 'darwin')).toBe('未启用');
   });
 });

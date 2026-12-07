@@ -1,4 +1,4 @@
-export type PinMode = 'desktop' | 'topmost';
+export type PinMode = 'menubar' | 'topmost' | 'desktop';
 
 export type ProjectRuntimeStatus =
   | 'idle'
@@ -64,6 +64,7 @@ export interface AppSettings {
   locked: boolean;
   opacity: number;
   autoStart: boolean;
+  toggleShortcut: string;
   bounds: WindowBounds | null;
 }
 
@@ -72,6 +73,7 @@ export interface AppSnapshot {
   settings: AppSettings;
   platform: string;
   desktopPinActive: boolean;
+  shortcutRegistered: boolean;
 }
 
 export type ProjectActionType = 'pull' | 'install' | 'start' | 'stop' | 'restart';
@@ -110,8 +112,11 @@ export interface RunnerBridge {
   openInTerminal: (projectId: string) => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   resetWindowBounds: () => Promise<void>;
+  hideWindow: () => Promise<void>;
   getPathForFile: (file: File) => string;
   onStateChanged: (cb: (projects: ProjectView[]) => void) => () => void;
   onProjectLog: (cb: (payload: { projectId: string; entry: ProjectLogEntry }) => void) => () => void;
   onSettingsChanged: (cb: (settings: AppSettings) => void) => () => void;
+  onShortcutStatusChanged: (cb: (registered: boolean) => void) => () => void;
+  onNotification: (cb: (payload: { kind: 'info' | 'error'; text: string }) => void) => () => void;
 }

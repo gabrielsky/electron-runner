@@ -27,6 +27,7 @@ const bridge: RunnerBridge = {
   openInTerminal: (projectId: string) => ipcRenderer.invoke('project:open-terminal', projectId),
   updateSettings: (patch: Partial<AppSettings>) => ipcRenderer.invoke('settings:update', patch),
   resetWindowBounds: () => ipcRenderer.invoke('window:reset-bounds'),
+  hideWindow: () => ipcRenderer.invoke('window:hide'),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   onStateChanged: (cb: (projects: ProjectView[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, projects: ProjectView[]) => cb(projects);
@@ -50,6 +51,23 @@ const bridge: RunnerBridge = {
     ipcRenderer.on('settings:updated', listener);
     return () => {
       ipcRenderer.removeListener('settings:updated', listener);
+    };
+  },
+  onShortcutStatusChanged: (cb: (registered: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, registered: boolean) => cb(registered);
+    ipcRenderer.on('shortcut:status', listener);
+    return () => {
+      ipcRenderer.removeListener('shortcut:status', listener);
+    };
+  },
+  onNotification: (cb: (payload: { kind: 'info' | 'error'; text: string }) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { kind: 'info' | 'error'; text: string },
+    ) => cb(payload);
+    ipcRenderer.on('app:notification', listener);
+    return () => {
+      ipcRenderer.removeListener('app:notification', listener);
     };
   },
 };

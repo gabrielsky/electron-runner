@@ -225,7 +225,7 @@ export class DesktopPinController {
           });
         }
       } else {
-        this.win.setAlwaysOnTop(true, 'floating');
+        this.win.setAlwaysOnTop(true, mode === 'menubar' ? 'pop-up-menu' : 'floating');
         this.win.setVisibleOnAllWorkspaces(true, {
           visibleOnFullScreen: true,
           skipTransformProcessType: true,
@@ -237,7 +237,7 @@ export class DesktopPinController {
 
     const api = getWin32User32();
     if (!api) {
-      this.win.setAlwaysOnTop(mode === 'topmost');
+      this.win.setAlwaysOnTop(mode !== 'desktop');
       this.desktopPinActive = false;
       return false;
     }
@@ -276,9 +276,9 @@ export class DesktopPinController {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
       );
     } else {
-      // Topmost floating mode: clear desktop owner, remain hidden from taskbar & Alt+Tab.
+      // Topmost floating or tray popover mode: clear desktop owner, remain hidden from taskbar & Alt+Tab.
       api.SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, 0n);
-      this.win.setAlwaysOnTop(true, 'floating');
+      this.win.setAlwaysOnTop(true, mode === 'menubar' ? 'pop-up-menu' : 'floating');
       this.enforceToolWindowStyle(api, hwnd);
       this.desktopPinActive = false;
     }

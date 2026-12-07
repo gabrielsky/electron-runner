@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   screen,
@@ -21,6 +22,7 @@ import type {
   ProjectView,
   WindowBounds,
 } from '../shared/types';
+import { formatShortcutForDisplay } from '../shared/shortcut';
 import { ConfigStore } from './store';
 import { inspectProjectDirectory, type InspectedDirectory } from './projectInspector';
 import { ProcessManager } from './processManager';
@@ -42,6 +44,10 @@ let isQuitting = false;
 let isRecreatingWindow = false;
 let currentMacWindowPinMode: AppSettings['pinMode'] | null = null;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
+let lastBlurHideAt = 0;
+let suppressAutoHideCount = 0;
+let registeredShortcut: string | null = null;
+let shortcutRegistered = false;
 
 function computeDefaultBounds(): WindowBounds {
   const { workArea } = screen.getPrimaryDisplay();
@@ -63,6 +69,78 @@ function isBoundsVisible(bounds: WindowBounds): boolean {
       Math.max(bounds.y, workArea.y);
     return overlapX >= 80 && overlapY >= 80;
   });
+}
+
+function hasValidRect(rect?: Electron.Rectangle | null): rect is Electron.Rectangle {
+  return Boolean(rect && rect.width > 0 && rect.height > 0);
+}
+
+function computePopoverBounds(
+  anchorBounds?: Electron.Rectangle,
+  preferCursorDisplay = false,
+): WindowBounds {
+  const saved = store.getSettings().bounds;
+  const current = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  const desiredWidth = current?.width ?? saved?.width ?? DEFAULT_WIDTH;
+  const desiredHeight = current?.height ?? saved?.height ?? DEFAULT_HEIGHT;
+
+  const trayRect = hasValidRect(anchorBounds)
+    ? anchorBounds
+    : tray && hasValidRect(tray.getBounds())
+      ? tray.getBounds()
+      : null;
+
+  const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const trayDisplay = trayRect ? screen.getDisplayMatching(trayRect) : null;
+
+  // Anchor directly under the tray icon when invoked from tray click or when cursor is on the same display.
+  if (trayRect && trayDisplay && (!preferCursorDisplay || trayDisplay.id === cursorDisplay.id)) {
+    const { workArea } = trayDisplay;
+    const width = Math.min(Math.max(MIN_WIDTH, desiredWidth), Math.max(MIN_WIDTH, workArea.width - 16));
+    const height = Math.min(Math.max(MIN_HEIGHT, desiredHeight), Math.max(MIN_HEIGHT, workArea.height - 16));
+
+    const centeredX = Math.round(trayRect.x + trayRect.width / 2 - width / 2);
+    const x = Math.max(workArea.x + 8, Math.min(centeredX, workArea.x + workArea.width - width - 8));
+
+    const trayNearTop = trayRect.y < workArea.y + workArea.height / 2;
+    const rawY = trayNearTop
+      ? Math.max(trayRect.y + trayRect.height + 6, workArea.y + 6)
+      : Math.min(trayRect.y - height - 6, workArea.y + workArea.height - height - 8);
+    const y = Math.round(
+      Math.max(workArea.y + 6, Math.min(rawY, workArea.y + workArea.height - height - 8)),
+    );
+
+    return { x, y, width, height };
+  }
+
+  // Fallback for secondary displays or platforms without tray coordinates: top-right of active display.
+  const { workArea } = cursorDisplay;
+  const width = Math.min(Math.max(MIN_WIDTH, desiredWidth), Math.max(MIN_WIDTH, workArea.width - 16));
+  const height = Math.min(Math.max(MIN_HEIGHT, desiredHeight), Math.max(MIN_HEIGHT, workArea.height - 16));
+  const x = Math.round(workArea.x + workArea.width - width - 16);
+  const y = Math.round(workArea.y + 8);
+  return { x, y, width, height };
+}
+
+function countActiveProjects(): number {
+  if (!store) return 0;
+  return store.getProjects().filter((p) => {
+    const status = processManager.getState(p.id).status;
+    return status === 'running' || status === 'pulling' || status === 'installing';
+  }).length;
+}
+
+function updateTrayStatus(): void {
+  if (!tray) return;
+  const activeCount = countActiveProjects();
+  if (process.platform === 'darwin') {
+    tray.setTitle(activeCount > 0 ? ` ${activeCount}` : '');
+  }
+  tray.setToolTip(
+    activeCount > 0
+      ? `Git Desktop Runner (${activeCount} 运行中)`
+      : 'Git Desktop Runner - 项目管理',
+  );
 }
 
 function buildProjectView(config: ProjectConfig, inspected?: InspectedDirectory): ProjectView {
@@ -120,6 +198,7 @@ async function getAllProjectViews(forceRefresh = false): Promise<ProjectView[]> 
 }
 
 function broadcastProjects(): void {
+  updateTrayStatus();
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const views = store.getProjects().map((cfg) => buildProjectView(cfg));
   mainWindow.webContents.send('projects:updated', views);
@@ -130,19 +209,132 @@ function broadcastSettings(settings: AppSettings): void {
   mainWindow.webContents.send('settings:updated', settings);
 }
 
+function broadcastShortcutStatus(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('shortcut:status', shortcutRegistered);
+}
+
+function notifyRenderer(kind: 'info' | 'error', text: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('app:notification', { kind, text });
+}
+
+function syncGlobalShortcut(accelerator: string): boolean {
+  if (registeredShortcut) {
+    try {
+      globalShortcut.unregister(registeredShortcut);
+    } catch {
+      // Ignore unregister errors.
+    }
+    registeredShortcut = null;
+  }
+
+  const trimmed = accelerator.trim();
+  if (!trimmed) {
+    shortcutRegistered = false;
+    broadcastShortcutStatus();
+    return true;
+  }
+
+  try {
+    const ok = globalShortcut.register(trimmed, () => {
+      toggleMainWindow('shortcut');
+    });
+    shortcutRegistered = ok;
+    if (ok) {
+      registeredShortcut = trimmed;
+    }
+  } catch {
+    shortcutRegistered = false;
+  }
+
+  broadcastShortcutStatus();
+  return shortcutRegistered;
+}
+
+function showMainWindow(options?: {
+  anchorBounds?: Electron.Rectangle;
+  preferCursorDisplay?: boolean;
+}): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const settings = store.getSettings();
+
+  if (settings.pinMode === 'menubar') {
+    const bounds = computePopoverBounds(options?.anchorBounds, options?.preferCursorDisplay);
+    mainWindow.setBounds(bounds, false);
+    pinController?.applyMode('menubar');
+  } else if (settings.pinMode === 'topmost') {
+    pinController?.applyMode('topmost');
+  }
+
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function hideMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (store.getSettings().pinMode === 'desktop') return;
+  mainWindow.hide();
+}
+
+function toggleMainWindow(
+  source: 'tray' | 'shortcut',
+  anchorBounds?: Electron.Rectangle,
+): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const settings = store.getSettings();
+
+  if (settings.pinMode === 'menubar') {
+    // On macOS, clicking the tray icon blurs the open popover right before the tray click fires.
+    // Ignore the immediate re-show so clicking the icon cleanly dismisses the popover.
+    if (source === 'tray' && !mainWindow.isVisible() && Date.now() - lastBlurHideAt < 250) {
+      return;
+    }
+    if (mainWindow.isVisible()) {
+      hideMainWindow();
+    } else {
+      showMainWindow({
+        anchorBounds,
+        preferCursorDisplay: source === 'shortcut',
+      });
+    }
+    return;
+  }
+
+  if (settings.pinMode === 'topmost') {
+    if (mainWindow.isVisible()) {
+      hideMainWindow();
+    } else {
+      showMainWindow();
+    }
+    return;
+  }
+
+  // Desktop mode
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 function applyWindowSettings(settings: AppSettings): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
-  // On macOS, switching between `type: 'desktop'` (kCGDesktopWindowLevel - 1 + Stationary)
-  // and topmost floating panel requires recreating the BrowserWindow so macOS restores the
-  // genuine desktop window level cleanly.
-  if (
-    process.platform === 'darwin' &&
-    currentMacWindowPinMode !== null &&
-    currentMacWindowPinMode !== settings.pinMode
-  ) {
-    recreateMainWindow();
-    return;
+  // On macOS, only switching into or out of `type: 'desktop'` requires recreating the BrowserWindow
+  // because kCGDesktopWindowLevel - 1 + Stationary is configured at NSWindow creation time.
+  // Switching between 'menubar' and 'topmost' happens smoothly in-place without flicker.
+  if (process.platform === 'darwin' && currentMacWindowPinMode !== null) {
+    const wasDesktop = currentMacWindowPinMode === 'desktop';
+    const nextDesktop = settings.pinMode === 'desktop';
+    if (wasDesktop !== nextDesktop) {
+      recreateMainWindow();
+      return;
+    }
+    currentMacWindowPinMode = settings.pinMode;
   }
 
   mainWindow.setSkipTaskbar(true);
@@ -152,6 +344,11 @@ function applyWindowSettings(settings: AppSettings): void {
   mainWindow.setOpacity(settings.opacity);
   pinController?.applyMode(settings.pinMode);
 
+  if (settings.pinMode === 'topmost' && !mainWindow.isVisible()) {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+
   try {
     app.setLoginItemSettings({
       openAtLogin: settings.autoStart,
@@ -160,12 +357,15 @@ function applyWindowSettings(settings: AppSettings): void {
     // Ignore login item failures in restricted or dev environments.
   }
 
+  syncGlobalShortcut(settings.toggleShortcut);
   updateTrayMenu();
 }
 
 function recreateMainWindow(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    store.updateSettings({ bounds: mainWindow.getBounds() });
+    if (mainWindow.isVisible()) {
+      store.updateSettings({ bounds: mainWindow.getBounds() });
+    }
     isRecreatingWindow = true;
     const oldWin = mainWindow;
     mainWindow = null;
@@ -177,51 +377,58 @@ function recreateMainWindow(): void {
 }
 
 function scheduleSaveBounds(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   if (boundsSaveTimer) {
     clearTimeout(boundsSaveTimer);
   }
   boundsSaveTimer = setTimeout(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
     const bounds = mainWindow.getBounds();
     store.updateSettings({ bounds });
   }, 250);
 }
 
-function updateTrayMenu(): void {
-  if (!tray) return;
+function buildTrayMenu(): Menu {
   const settings = store.getSettings();
-  const menu = Menu.buildFromTemplate([
+  const isMac = process.platform === 'darwin';
+  const shortcutLabel = settings.toggleShortcut
+    ? ` (${formatShortcutForDisplay(settings.toggleShortcut, process.platform)})`
+    : '';
+
+  const template: Electron.MenuItemConstructorOptions[] = [
     {
-      label: 'Git Desktop Runner',
+      label: `Git Desktop Runner${shortcutLabel}`,
       enabled: false,
     },
     { type: 'separator' },
     {
-      label: '显示并前置一下',
+      label: settings.pinMode === 'desktop' ? '显示并前置一下' : '显示 / 隐藏面板',
       click: () => {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
+        toggleMainWindow('tray');
       },
     },
-    {
+  ];
+
+  if (settings.pinMode === 'desktop') {
+    template.push({
       label: '放回桌面底层',
-      enabled: settings.pinMode === 'desktop',
       click: () => {
         pinController?.sendToDesktopLayer();
       },
-    },
+    });
+  }
+
+  template.push(
     { type: 'separator' },
     {
-      label: '模式：永久固定在桌面',
+      label: isMac ? '模式：菜单栏弹窗（推荐）' : '模式：托盘弹窗',
       type: 'radio',
-      checked: settings.pinMode === 'desktop',
+      checked: settings.pinMode === 'menubar',
       click: () => {
-        const next = store.updateSettings({ pinMode: 'desktop' });
+        const next = store.updateSettings({ pinMode: 'menubar' });
         applyWindowSettings(next);
         broadcastSettings(next);
+        showMainWindow();
       },
     },
     {
@@ -235,7 +442,18 @@ function updateTrayMenu(): void {
       },
     },
     {
-      label: '锁定桌面位置与大小',
+      label: '模式：永久固定在桌面',
+      type: 'radio',
+      checked: settings.pinMode === 'desktop',
+      click: () => {
+        const next = store.updateSettings({ pinMode: 'desktop' });
+        applyWindowSettings(next);
+        broadcastSettings(next);
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '锁定窗口位置与大小',
       type: 'checkbox',
       checked: settings.locked,
       click: (item) => {
@@ -259,7 +477,10 @@ function updateTrayMenu(): void {
       label: '重置窗口位置',
       click: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
-        const bounds = computeDefaultBounds();
+        const bounds =
+          store.getSettings().pinMode === 'menubar'
+            ? computePopoverBounds()
+            : computeDefaultBounds();
         mainWindow.setBounds(bounds);
         store.updateSettings({ bounds });
         pinController?.reapplyCurrentMode();
@@ -279,33 +500,70 @@ function updateTrayMenu(): void {
         app.quit();
       },
     },
-  ]);
+  );
 
-  tray.setContextMenu(menu);
+  return Menu.buildFromTemplate(template);
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  // On macOS, calling setContextMenu intercepts left-clicks and prevents popover toggling.
+  // Instead, macOS opens the context menu explicitly on right-click.
+  if (process.platform !== 'darwin') {
+    tray.setContextMenu(buildTrayMenu());
+  }
 }
 
 function createTray(): void {
   tray = new Tray(createTrayIcon());
-  tray.setToolTip('Git Desktop Runner - 桌面项目管理');
-  tray.on('click', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+  updateTrayStatus();
+
+  tray.on('click', (_event, bounds) => {
+    toggleMainWindow('tray', bounds);
   });
-  updateTrayMenu();
+
+  if (process.platform === 'darwin') {
+    tray.on('right-click', () => {
+      tray?.popUpContextMenu(buildTrayMenu());
+    });
+
+    tray.on('drop-files', (_event, files) => {
+      void (async () => {
+        let addedCount = 0;
+        let lastError: string | null = null;
+        for (const filePath of files) {
+          const res = await addDirectoryInternal(filePath);
+          if (res.ok) {
+            addedCount += 1;
+          } else if (res.error) {
+            lastError = res.error;
+          }
+        }
+        showMainWindow();
+        if (addedCount > 0) {
+          notifyRenderer('info', `已添加 ${addedCount} 个 Git 目录`);
+        } else if (lastError) {
+          notifyRenderer('error', lastError);
+        }
+      })();
+    });
+  } else {
+    updateTrayMenu();
+  }
 }
 
 function createMainWindow(): void {
   const settings = store.getSettings();
-  const initialBounds =
-    settings.bounds && isBoundsVisible(settings.bounds)
-      ? settings.bounds
-      : computeDefaultBounds();
-
   const isMac = process.platform === 'darwin';
   const useMacDesktopType = isMac && settings.pinMode === 'desktop';
   currentMacWindowPinMode = isMac ? settings.pinMode : null;
+
+  const initialBounds =
+    settings.pinMode === 'menubar'
+      ? computePopoverBounds()
+      : settings.bounds && isBoundsVisible(settings.bounds)
+        ? settings.bounds
+        : computeDefaultBounds();
 
   mainWindow = new BrowserWindow({
     x: initialBounds.x,
@@ -317,7 +575,7 @@ function createMainWindow(): void {
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
-    hasShadow: false,
+    hasShadow: settings.pinMode !== 'desktop',
     skipTaskbar: true,
     minimizable: false,
     maximizable: false,
@@ -338,22 +596,48 @@ function createMainWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    const latestSettings = store.getSettings();
+    applyWindowSettings(latestSettings);
+
     if (useMacDesktopType) {
       mainWindow.showInactive();
-    } else {
-      mainWindow.show();
+      return;
     }
-    applyWindowSettings(store.getSettings());
+
+    if (latestSettings.pinMode === 'menubar') {
+      const openedAtLogin =
+        process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin;
+      if (!openedAtLogin) {
+        showMainWindow();
+      }
+      return;
+    }
+
+    mainWindow.show();
+  });
+
+  mainWindow.on('blur', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (suppressAutoHideCount > 0) return;
+    if (store.getSettings().pinMode !== 'menubar') return;
+    if (mainWindow.isVisible()) {
+      lastBlurHideAt = Date.now();
+      mainWindow.hide();
+    }
   });
 
   mainWindow.on('move', scheduleSaveBounds);
   mainWindow.on('resize', scheduleSaveBounds);
 
-  // Prevent accidental close (e.g. Alt+F4 / Cmd+W) since the widget lives permanently on the desktop.
+  // Prevent accidental close (e.g. Alt+F4 / Cmd+W) since the runner lives in the tray / desktop.
   mainWindow.on('close', (event) => {
     if (!isQuitting && !isRecreatingWindow) {
       event.preventDefault();
-      pinController?.reapplyCurrentMode();
+      if (store.getSettings().pinMode === 'menubar') {
+        hideMainWindow();
+      } else {
+        pinController?.reapplyCurrentMode();
+      }
     }
   });
 
@@ -485,23 +769,32 @@ function registerIpcHandlers(): void {
       settings: store.getSettings(),
       platform: process.platform,
       desktopPinActive: pinController?.isDesktopPinActive() ?? false,
+      shortcutRegistered,
     };
   });
 
   ipcMain.handle('project:pick-and-add', async (): Promise<AddProjectResult> => {
-    // On macOS with Dock hidden, bring the dialog to foreground; on Windows, omit parent
-    // window so the picker is not placed behind normal apps.
-    if (process.platform === 'darwin') {
-      app.focus({ steal: true });
+    suppressAutoHideCount += 1;
+    try {
+      // On macOS with Dock hidden, bring the dialog to foreground; on Windows, omit parent
+      // window so the picker is not placed behind normal apps.
+      if (process.platform === 'darwin') {
+        app.focus({ steal: true });
+      }
+      const result = await dialog.showOpenDialog({
+        title: '选择 Git 代码目录',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: false, canceled: true };
+      }
+      return await addDirectoryInternal(result.filePaths[0]);
+    } finally {
+      suppressAutoHideCount = Math.max(0, suppressAutoHideCount - 1);
+      if (store.getSettings().pinMode === 'menubar' && mainWindow && !mainWindow.isDestroyed()) {
+        showMainWindow();
+      }
     }
-    const result = await dialog.showOpenDialog({
-      title: '选择 Git 代码目录',
-      properties: ['openDirectory'],
-    });
-    if (result.canceled || result.filePaths.length === 0) {
-      return { ok: false, canceled: true };
-    }
-    return addDirectoryInternal(result.filePaths[0]);
   });
 
   ipcMain.handle('project:add', async (_event, dirPath: string): Promise<AddProjectResult> => {
@@ -600,11 +893,18 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('window:reset-bounds', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const bounds = computeDefaultBounds();
+    const bounds =
+      store.getSettings().pinMode === 'menubar'
+        ? computePopoverBounds()
+        : computeDefaultBounds();
     mainWindow.setBounds(bounds);
     const updated = store.updateSettings({ bounds });
     pinController?.reapplyCurrentMode();
     broadcastSettings(updated);
+  });
+
+  ipcMain.handle('window:hide', () => {
+    hideMainWindow();
   });
 }
 
@@ -631,14 +931,11 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showMainWindow();
   });
 
   app.whenReady().then(() => {
-    // Hide from macOS Dock & Cmd+Tab so the widget lives solely on the desktop + menu bar.
+    // Hide from macOS Dock & Cmd+Tab so the runner lives cleanly in the menu bar / desktop.
     if (process.platform === 'darwin') {
       app.dock?.hide();
     }
@@ -647,12 +944,17 @@ if (!gotLock) {
     registerIpcHandlers();
     createTray();
     createMainWindow();
+    syncGlobalShortcut(store.getSettings().toggleShortcut);
   });
 
   app.on('window-all-closed', () => {
     if (isQuitting) {
       app.quit();
     }
+  });
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
   });
 
   app.on('before-quit', (event) => {

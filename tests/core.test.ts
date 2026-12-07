@@ -39,6 +39,7 @@ describe('ConfigStore', () => {
       id: 'p1',
       name: 'demo-app',
       path: path.join(root, 'demo-app'),
+      workDir: 'frontend',
       selectedScript: 'dev',
       customCommand: '',
       addedAt: 1000,
@@ -47,6 +48,7 @@ describe('ConfigStore', () => {
 
     const store2 = new ConfigStore(file);
     expect(store2.getProjects()).toHaveLength(1);
+    expect(store2.getProjectById('p1')?.workDir).toBe('frontend');
     expect(store2.getProjectByPath(path.join(root, 'demo-app'))?.id).toBe('p1');
     expect(new ConfigStore(file, 'win32').getProjectByPath(path.join(root, 'DEMO-APP'))?.id).toBe(
       'p1',
@@ -57,8 +59,9 @@ describe('ConfigStore', () => {
       opacity: 0.85,
     });
 
-    store2.updateProject('p1', { customCommand: 'pnpm run dev --port 4000' });
+    store2.updateProject('p1', { customCommand: 'pnpm run dev --port 4000', workDir: '../bad' });
     expect(store2.getProjectById('p1')?.customCommand).toBe('pnpm run dev --port 4000');
+    expect(store2.getProjectById('p1')?.workDir).toBe('');
 
     expect(store2.removeProject('p1')).toBe(true);
     expect(store2.getProjects()).toHaveLength(0);
@@ -128,6 +131,70 @@ describe('inspectProjectDirectory', () => {
     const inspected = await inspectProjectDirectory(plainDir);
     expect(inspected.exists).toBe(true);
     expect(inspected.git.isGitRepo).toBe(false);
+  });
+
+  it('scans level-1 frontend subdirectories, ignores noise folders, and picks highest-priority target', async () => {
+    const repoDir = createTempDir('runner-nested-');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+
+    // Root package.json has only a utility script; frontend/ has dev; admin/ has serve; ignored dirs have dev.
+    fs.writeFileSync(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify({ name: 'root-tools', scripts: { prepare: 'husky' } }),
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(repoDir, 'frontend'));
+    fs.writeFileSync(
+      path.join(repoDir, 'frontend', 'package.json'),
+      JSON.stringify({ name: 'web-ui', scripts: { dev: 'vite', build: 'vite build' } }),
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(repoDir, 'admin'));
+    fs.writeFileSync(
+      path.join(repoDir, 'admin', 'package.json'),
+      JSON.stringify({ name: 'admin-ui', scripts: { serve: 'vue-cli-service serve' } }),
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(repoDir, 'empty-pkg'));
+    fs.writeFileSync(
+      path.join(repoDir, 'empty-pkg', 'package.json'),
+      JSON.stringify({ name: 'no-scripts' }),
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(repoDir, 'node_modules'));
+    fs.writeFileSync(
+      path.join(repoDir, 'node_modules', 'package.json'),
+      JSON.stringify({ scripts: { dev: 'should-be-ignored' } }),
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(repoDir, '.hidden-ui'));
+    fs.writeFileSync(
+      path.join(repoDir, '.hidden-ui', 'package.json'),
+      JSON.stringify({ scripts: { dev: 'should-be-ignored' } }),
+      'utf-8',
+    );
+
+    const inspected = await inspectProjectDirectory(repoDir);
+    expect(inspected.git.isGitRepo).toBe(true);
+    expect(inspected.recommendedWorkDir).toBe('frontend');
+    expect(inspected.recommendedScript).toBe('dev');
+    expect(inspected.packageTargets.map((t) => t.workDir)).toEqual(['', 'admin', 'frontend']);
+  });
+
+  it('falls back to script-less package.json subdirs when no target defines scripts', async () => {
+    const repoDir = createTempDir('runner-fallback-');
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    fs.mkdirSync(path.join(repoDir, 'frontend'));
+    fs.writeFileSync(
+      path.join(repoDir, 'frontend', 'package.json'),
+      JSON.stringify({ name: 'frontend-only-deps' }),
+      'utf-8',
+    );
+
+    const inspected = await inspectProjectDirectory(repoDir);
+    expect(inspected.hasPackageJson).toBe(true);
+    expect(inspected.recommendedWorkDir).toBe('frontend');
+    expect(inspected.packageTargets.map((t) => t.workDir)).toEqual(['frontend']);
   });
 });
 

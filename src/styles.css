@@ -549,6 +549,54 @@ input {
   gap: 6px;
 }
 
+.workdir-select {
+  max-width: 112px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-btn);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: var(--accent-soft);
+  color: #bae6fd;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+}
+
+.workdir-select:focus {
+  border-color: var(--accent);
+}
+
+.workdir-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.workdir-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius-btn);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  background: var(--accent-soft);
+  color: #bae6fd;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workdir-badge span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .script-select {
   flex: 1;
   min-width: 0;

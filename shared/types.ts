@@ -14,9 +14,18 @@ export interface ProjectConfig {
   id: string;
   name: string;
   path: string;
+  /** Relative subdirectory for frontend package commands ('' means repository root). */
+  workDir: string;
   selectedScript: string;
   customCommand: string;
   addedAt: number;
+}
+
+export interface ProjectPackageTarget {
+  /** Relative subdirectory from repository root ('' means repository root). */
+  workDir: string;
+  scripts: Record<string, string>;
+  recommendedScript: string;
 }
 
 export interface ProjectGitInfo {
@@ -49,6 +58,7 @@ export interface ProjectView {
   git: ProjectGitInfo;
   scripts: Record<string, string>;
   hasPackageJson: boolean;
+  packageTargets: ProjectPackageTarget[];
   runtime: ProjectRuntimeState;
 }
 
@@ -99,7 +109,7 @@ export interface RunnerBridge {
   refreshAll: () => Promise<ProjectView[]>;
   updateProjectConfig: (
     projectId: string,
-    patch: Partial<Pick<ProjectConfig, 'name' | 'selectedScript' | 'customCommand'>>,
+    patch: Partial<Pick<ProjectConfig, 'name' | 'workDir' | 'selectedScript' | 'customCommand'>>,
   ) => Promise<ProjectView | null>;
   runAction: (
     projectId: string,

@@ -299,6 +299,10 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSelectWorkDir = async (projectId: string, workDir: string) => {
+    await window.runnerApi.updateProjectConfig(projectId, { workDir });
+  };
+
   const handleSelectScript = async (projectId: string, script: string) => {
     await window.runnerApi.updateProjectConfig(projectId, { selectedScript: script });
   };
@@ -562,6 +566,7 @@ export const App: React.FC = () => {
               onAction={(id, action, scriptOverride) =>
                 void handleAction(id, action, scriptOverride)
               }
+              onSelectWorkDir={(id, workDir) => void handleSelectWorkDir(id, workDir)}
               onSelectScript={(id, script) => void handleSelectScript(id, script)}
               onSaveConfig={handleSaveConfig}
               onToggleLog={(id) =>

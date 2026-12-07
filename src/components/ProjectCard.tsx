@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Folder,
   FolderOpen,
   GitBranch,
   GitPullRequestArrow,
@@ -19,6 +20,7 @@ interface ProjectCardProps {
   project: ProjectView;
   isLogOpen: boolean;
   onAction: (projectId: string, action: ProjectActionType, scriptOverride?: string) => void;
+  onSelectWorkDir: (projectId: string, workDir: string) => void;
   onSelectScript: (projectId: string, script: string) => void;
   onSaveConfig: (
     projectId: string,
@@ -62,6 +64,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   project,
   isLogOpen,
   onAction,
+  onSelectWorkDir,
   onSelectScript,
   onSaveConfig,
   onToggleLog,
@@ -74,6 +77,12 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   const [draftCustomCmd, setDraftCustomCmd] = useState(project.config.customCommand);
 
   const scriptEntries = Object.entries(project.scripts);
+  const hasMultipleTargets = project.packageTargets.length > 1;
+  const hasSingleSubdir = !hasMultipleTargets && Boolean(project.config.workDir);
+  const workDirLabel = project.config.workDir ? `${project.config.workDir}/` : '';
+  const displayPath = project.config.workDir
+    ? `${project.config.path}/${project.config.workDir}`
+    : project.config.path;
   const isBusy =
     project.runtime.status === 'pulling' ||
     project.runtime.status === 'installing' ||
@@ -131,14 +140,14 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
           </button>
           <button
             className="icon-btn"
-            title="打开项目目录"
+            title={workDirLabel ? `打开前端目录 (${workDirLabel})` : '打开项目目录'}
             onClick={() => onOpenExplorer(project.config.id)}
           >
             <FolderOpen size={14} />
           </button>
           <button
             className="icon-btn"
-            title="在终端中打开"
+            title={workDirLabel ? `在终端中打开 (${workDirLabel})` : '在终端中打开'}
             onClick={() => onOpenTerminal(project.config.id)}
           >
             <SquareTerminal size={14} />
@@ -165,16 +174,40 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
           className="project-path"
           title={
             project.git.lastCommit
-              ? `${project.config.path}\n最近提交: ${project.git.lastCommit}`
-              : project.config.path
+              ? `${displayPath}\n最近提交: ${project.git.lastCommit}`
+              : displayPath
           }
         >
-          {project.runtime.activeCommand ? `$ ${project.runtime.activeCommand}` : project.config.path}
+          {project.runtime.activeCommand ? `$ ${project.runtime.activeCommand}` : displayPath}
         </span>
         <span className={`status-label ${statusInfo.labelClass}`}>{statusInfo.label}</span>
       </div>
 
       <div className="script-row">
+        {hasMultipleTargets ? (
+          <select
+            className="workdir-select"
+            value={project.config.workDir}
+            disabled={isBusy}
+            onChange={(e) => onSelectWorkDir(project.config.id, e.target.value)}
+            title="切换前端工作目录（安装与启动命令将在此目录执行）"
+          >
+            {project.packageTargets.map((target) => (
+              <option key={target.workDir || '__root__'} value={target.workDir}>
+                {target.workDir ? `${target.workDir}/` : '根目录 (.)'}
+              </option>
+            ))}
+          </select>
+        ) : hasSingleSubdir ? (
+          <span
+            className="workdir-badge"
+            title={`自动扫描到下一级前端目录：${workDirLabel}（安装与启动命令将在此目录执行）`}
+          >
+            <Folder size={11} />
+            <span>{workDirLabel}</span>
+          </span>
+        ) : null}
+
         {project.config.customCommand.trim() ? (
           <div className="custom-cmd-chip" title={`自定义启动命令: ${project.config.customCommand}`}>
             自定义: {project.config.customCommand}
@@ -204,7 +237,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
         <button
           className="action-btn"
           disabled={!project.exists || isBusy}
-          title="执行 git pull 更新源码"
+          title="在仓库根目录执行 git pull 更新源码"
           onClick={() => onAction(project.config.id, 'pull')}
         >
           {project.runtime.status === 'pulling' ? (
@@ -218,7 +251,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
         <button
           className="action-btn"
           disabled={!project.exists || isBusy}
-          title="执行 pnpm i 安装依赖"
+          title={workDirLabel ? `在 ${workDirLabel} 中执行 pnpm i` : '执行 pnpm i 安装依赖'}
           onClick={() => onAction(project.config.id, 'install')}
         >
           {project.runtime.status === 'installing' ? (

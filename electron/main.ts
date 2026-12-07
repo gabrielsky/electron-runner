@@ -10,6 +10,7 @@ import {
   Tray,
 } from 'electron';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type {
@@ -143,8 +144,14 @@ function updateTrayStatus(): void {
   );
 }
 
+function resolveProjectWorkPath(config: ProjectConfig): string {
+  return config.workDir ? path.join(config.path, config.workDir) : config.path;
+}
+
 function buildProjectView(config: ProjectConfig, inspected?: InspectedDirectory): ProjectView {
   const info = inspected ?? inspectionCache.get(config.id);
+  const packageTargets = info?.packageTargets ?? [];
+  const activeTarget = packageTargets.find((target) => target.workDir === config.workDir) ?? null;
   return {
     config,
     exists: info?.exists ?? true,
@@ -154,32 +161,55 @@ function buildProjectView(config: ProjectConfig, inspected?: InspectedDirectory)
       hasChanges: false,
       lastCommit: null,
     },
-    scripts: info?.scripts ?? {},
-    hasPackageJson: info?.hasPackageJson ?? false,
+    scripts: activeTarget?.scripts ?? {},
+    hasPackageJson: Boolean(activeTarget) || packageTargets.length > 0,
+    packageTargets,
     runtime: processManager.getState(config.id),
   };
+}
+
+function reconcileProjectWithInspection(
+  config: ProjectConfig,
+  inspected: InspectedDirectory,
+): ProjectConfig {
+  const patch: Partial<Pick<ProjectConfig, 'workDir' | 'selectedScript'>> = {};
+  let nextWorkDir = config.workDir;
+
+  if (inspected.packageTargets.length > 0) {
+    const matchedTarget = inspected.packageTargets.find((t) => t.workDir === config.workDir);
+    if (!matchedTarget) {
+      nextWorkDir = inspected.recommendedWorkDir;
+      patch.workDir = nextWorkDir;
+    }
+  } else if (config.workDir && !fs.existsSync(path.join(config.path, config.workDir))) {
+    nextWorkDir = '';
+    patch.workDir = '';
+  }
+
+  const activeTarget = inspected.packageTargets.find((t) => t.workDir === nextWorkDir) ?? null;
+  if (
+    activeTarget &&
+    activeTarget.recommendedScript &&
+    (!config.selectedScript ||
+      (Object.keys(activeTarget.scripts).length > 0 &&
+        !Object.prototype.hasOwnProperty.call(activeTarget.scripts, config.selectedScript)))
+  ) {
+    patch.selectedScript = activeTarget.recommendedScript;
+  } else if (!activeTarget && config.selectedScript) {
+    patch.selectedScript = '';
+  }
+
+  if (patch.workDir !== undefined || patch.selectedScript !== undefined) {
+    return store.updateProject(config.id, patch) ?? config;
+  }
+  return config;
 }
 
 async function inspectAndCache(config: ProjectConfig): Promise<ProjectView> {
   const inspected = await inspectProjectDirectory(config.path);
   inspectionCache.set(config.id, inspected);
-
-  // If the stored selectedScript is empty or removed from package.json, pick a sensible default.
-  if (
-    inspected.recommendedScript &&
-    (!config.selectedScript ||
-      (Object.keys(inspected.scripts).length > 0 &&
-        !Object.prototype.hasOwnProperty.call(inspected.scripts, config.selectedScript)))
-  ) {
-    const updated = store.updateProject(config.id, {
-      selectedScript: inspected.recommendedScript,
-    });
-    if (updated) {
-      return buildProjectView(updated, inspected);
-    }
-  }
-
-  return buildProjectView(config, inspected);
+  const synced = reconcileProjectWithInspection(config, inspected);
+  return buildProjectView(synced, inspected);
 }
 
 async function getAllProjectViews(forceRefresh = false): Promise<ProjectView[]> {
@@ -667,6 +697,7 @@ async function addDirectoryInternal(dirPath: string): Promise<AddProjectResult> 
     id: crypto.randomUUID(),
     name: inspected.defaultName,
     path: inspected.resolvedPath,
+    workDir: inspected.recommendedWorkDir,
     selectedScript: inspected.recommendedScript,
     customCommand: '',
     addedAt: Date.now(),
@@ -721,29 +752,44 @@ async function executeProjectAction(
     return { ok: false, error: '项目目录已不存在，请检查路径。' };
   }
 
+  const syncedConfig = reconcileProjectWithInspection(config, inspected);
+  if (
+    syncedConfig.workDir !== config.workDir ||
+    syncedConfig.selectedScript !== config.selectedScript
+  ) {
+    broadcastProjects();
+  }
+
   if (action === 'pull') {
     if (!inspected.git.isGitRepo) {
       return { ok: false, error: '当前目录不是有效的 Git 仓库。' };
     }
     return processManager.runCommand({
       projectId,
-      cwd: config.path,
+      cwd: syncedConfig.path,
       commandLine: 'git pull',
       task: 'pull',
     });
   }
 
+  const workCwd = resolveProjectWorkPath(syncedConfig);
+  if (!fs.existsSync(workCwd)) {
+    return { ok: false, error: `前端工作目录不存在：${workCwd}` };
+  }
+  const logPrefix = syncedConfig.workDir ? `[${syncedConfig.workDir}] ` : '';
+
   if (action === 'install') {
     return processManager.runCommand({
       projectId,
-      cwd: config.path,
+      cwd: workCwd,
       commandLine: 'pnpm i',
       task: 'install',
+      logPrefix,
     });
   }
 
   if (action === 'start') {
-    const commandLine = buildStartCommand(config, scriptOverride);
+    const commandLine = buildStartCommand(syncedConfig, scriptOverride);
     if (!commandLine) {
       return {
         ok: false,
@@ -752,9 +798,10 @@ async function executeProjectAction(
     }
     return processManager.runCommand({
       projectId,
-      cwd: config.path,
+      cwd: workCwd,
       commandLine,
       task: 'run',
+      logPrefix,
     });
   }
 
@@ -828,10 +875,25 @@ function registerIpcHandlers(): void {
     async (
       _event,
       projectId: string,
-      patch: Partial<Pick<ProjectConfig, 'name' | 'selectedScript' | 'customCommand'>>,
+      patch: Partial<Pick<ProjectConfig, 'name' | 'workDir' | 'selectedScript' | 'customCommand'>>,
     ): Promise<ProjectView | null> => {
-      const updated = store.updateProject(projectId, patch);
+      let updated = store.updateProject(projectId, patch);
       if (!updated) return null;
+
+      if (patch.workDir !== undefined && patch.selectedScript === undefined) {
+        const info = inspectionCache.get(projectId);
+        const target = info?.packageTargets.find((t) => t.workDir === updated!.workDir);
+        if (target) {
+          const validScript = Object.prototype.hasOwnProperty.call(
+            target.scripts,
+            updated.selectedScript,
+          )
+            ? updated.selectedScript
+            : target.recommendedScript;
+          updated = store.updateProject(projectId, { selectedScript: validScript }) ?? updated;
+        }
+      }
+
       const view = buildProjectView(updated);
       broadcastProjects();
       return view;
@@ -861,26 +923,29 @@ function registerIpcHandlers(): void {
   ipcMain.handle('project:open-explorer', async (_event, projectId: string) => {
     const config = store.getProjectById(projectId);
     if (!config) return;
-    await shell.openPath(config.path);
+    const workPath = resolveProjectWorkPath(config);
+    await shell.openPath(fs.existsSync(workPath) ? workPath : config.path);
   });
 
   ipcMain.handle('project:open-terminal', (_event, projectId: string) => {
     const config = store.getProjectById(projectId);
     if (!config) return;
+    const workPath = resolveProjectWorkPath(config);
+    const targetPath = fs.existsSync(workPath) ? workPath : config.path;
     if (process.platform === 'win32') {
-      const escaped = config.path.replace(/'/g, "''");
+      const escaped = targetPath.replace(/'/g, "''");
       spawn(
         'cmd.exe',
         ['/c', 'start', '""', 'powershell.exe', '-NoExit', '-Command', `Set-Location -LiteralPath '${escaped}'`],
         { windowsHide: true, detached: true, stdio: 'ignore' },
       ).unref();
     } else if (process.platform === 'darwin') {
-      spawn('open', ['-a', 'Terminal', config.path], {
+      spawn('open', ['-a', 'Terminal', targetPath], {
         detached: true,
         stdio: 'ignore',
       }).unref();
     } else {
-      void shell.openPath(config.path);
+      void shell.openPath(targetPath);
     }
   });
 

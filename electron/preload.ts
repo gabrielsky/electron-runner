@@ -17,7 +17,7 @@ const bridge: RunnerBridge = {
   refreshAll: () => ipcRenderer.invoke('project:refresh-all'),
   updateProjectConfig: (
     projectId: string,
-    patch: Partial<Pick<ProjectConfig, 'name' | 'selectedScript' | 'customCommand'>>,
+    patch: Partial<Pick<ProjectConfig, 'name' | 'workDir' | 'selectedScript' | 'customCommand'>>,
   ) => ipcRenderer.invoke('project:update-config', projectId, patch),
   runAction: (projectId: string, action: ProjectActionType, scriptOverride?: string) =>
     ipcRenderer.invoke('project:run-action', projectId, action, scriptOverride),

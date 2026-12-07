@@ -35,6 +35,14 @@ function parsePinMode(value: unknown, fallback: PinMode): PinMode {
   return fallback;
 }
 
+export function normalizeWorkDir(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned === '.') return '';
+  if (cleaned.includes('..') || cleaned.includes('/')) return '';
+  return cleaned;
+}
+
 export class ConfigStore {
   private readonly filePath: string;
   private readonly platform: string;
@@ -63,6 +71,7 @@ export class ConfigStore {
             id: String(p.id),
             name: String(p.name),
             path: String(p.path),
+            workDir: normalizeWorkDir(p.workDir),
             selectedScript: typeof p.selectedScript === 'string' ? p.selectedScript : '',
             customCommand: typeof p.customCommand === 'string' ? p.customCommand : '',
             addedAt: typeof p.addedAt === 'number' ? p.addedAt : Date.now(),
@@ -153,13 +162,13 @@ export class ConfigStore {
   }
 
   addProject(project: ProjectConfig): void {
-    this.data.projects.push({ ...project });
+    this.data.projects.push({ ...project, workDir: normalizeWorkDir(project.workDir) });
     this.save();
   }
 
   updateProject(
     id: string,
-    patch: Partial<Pick<ProjectConfig, 'name' | 'selectedScript' | 'customCommand'>>,
+    patch: Partial<Pick<ProjectConfig, 'name' | 'workDir' | 'selectedScript' | 'customCommand'>>,
   ): ProjectConfig | null {
     const target = this.data.projects.find((p) => p.id === id);
     if (!target) {
@@ -167,6 +176,9 @@ export class ConfigStore {
     }
     if (typeof patch.name === 'string' && patch.name.trim()) {
       target.name = patch.name.trim();
+    }
+    if (typeof patch.workDir === 'string') {
+      target.workDir = normalizeWorkDir(patch.workDir);
     }
     if (typeof patch.selectedScript === 'string') {
       target.selectedScript = patch.selectedScript;

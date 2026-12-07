@@ -104,8 +104,9 @@ export class ProcessManager extends EventEmitter {
     cwd: string;
     commandLine: string;
     task: ProjectTaskKind;
+    logPrefix?: string;
   }): { ok: boolean; error?: string } {
-    const { projectId, cwd, commandLine, task } = options;
+    const { projectId, cwd, commandLine, task, logPrefix = '' } = options;
     if (this.processes.has(projectId)) {
       return {
         ok: false,
@@ -119,7 +120,8 @@ export class ProcessManager extends EventEmitter {
       run: 'running',
     };
 
-    this.appendLog(projectId, 'system', `> ${commandLine}`);
+    const displayCommand = `${logPrefix}${commandLine}`;
+    this.appendLog(projectId, 'system', `> ${displayCommand}`);
 
     let child: ChildProcess;
     try {
@@ -152,7 +154,7 @@ export class ProcessManager extends EventEmitter {
     const managed: ManagedProcess = {
       child,
       task,
-      commandLabel: commandLine,
+      commandLabel: displayCommand,
       stopping: false,
       exitPromise,
     };
@@ -161,7 +163,7 @@ export class ProcessManager extends EventEmitter {
     this.setState(projectId, {
       status: statusMap[task],
       activeTask: task,
-      activeCommand: commandLine,
+      activeCommand: displayCommand,
       pid: child.pid ?? null,
       lastExitCode: null,
       lastError: null,
